@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0292C96A9E4E8167738D256F /* VideoReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96042BF540C3DF1DE47678CC /* VideoReader.swift */; };
 		0EA40164A26D85218F4135BC /* TurboColormap.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC5E48FFD93B5BB6A2A2C5FF /* TurboColormap.swift */; };
 		126BE7CE493827CCCF92A6B2 /* depthpro2-s_w4.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = B580F057053E0974A5692357 /* depthpro2-s_w4.mlpackage */; };
 		1551C31087A0327E1A5CEEB0 /* DepthPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FD448AE95EC30365C284B65 /* DepthPipeline.swift */; };
@@ -28,6 +29,7 @@
 		428F47461D48E6BE558B5CF4 /* Shaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Shaders.metal; sourceTree = "<group>"; };
 		56D3E597988EAA87A53C4B58 /* DepthEstimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthEstimator.swift; sourceTree = "<group>"; };
 		78BFC7EC66BEBA0422170FB8 /* DepthFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthFrame.swift; sourceTree = "<group>"; };
+		96042BF540C3DF1DE47678CC /* VideoReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoReader.swift; sourceTree = "<group>"; };
 		AAFF72F6BE6BA2990843CFA5 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		B580F057053E0974A5692357 /* depthpro2-s_w4.mlpackage */ = {isa = PBXFileReference; path = "depthpro2-s_w4.mlpackage"; sourceTree = "<group>"; };
 		C82E6EDAB883DEA6EDF12398 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -65,6 +67,7 @@
 				046BE4D33C6672848295A737 /* GPUContext.swift */,
 				428F47461D48E6BE558B5CF4 /* Shaders.metal */,
 				DC5E48FFD93B5BB6A2A2C5FF /* TurboColormap.swift */,
+				96042BF540C3DF1DE47678CC /* VideoReader.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -146,6 +149,7 @@
 				E406339E4B441A3A527085A3 /* GPUContext.swift in Sources */,
 				1DB9127EE13DCCD2732012F8 /* Shaders.metal in Sources */,
 				0EA40164A26D85218F4135BC /* TurboColormap.swift in Sources */,
+				0292C96A9E4E8167738D256F /* VideoReader.swift in Sources */,
 				126BE7CE493827CCCF92A6B2 /* depthpro2-s_w4.mlpackage in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

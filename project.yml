@@ -29,6 +29,9 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.device.camera: true
+        # Read the video files picked in the open panel, and reopen the last one at launch.
+        com.apple.security.files.user-selected.read-only: true
+        com.apple.security.files.bookmarks.app-scope: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.keijiro.DepthPro2Test

@@ -1,7 +1,9 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var model: AppModel
+    @State private var choosingVideo = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -11,6 +13,9 @@ struct ContentView: View {
         }
         .frame(minWidth: 820)
         .task { await model.start() }
+        .fileImporter(isPresented: $choosingVideo, allowedContentTypes: [.movie]) { result in
+            if case .success(let url) = result { model.openVideo(url) }
+        }
     }
 
     // MARK: - Viewer
@@ -44,10 +49,18 @@ struct ContentView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 20) {
-                Picker("Camera", selection: $model.cameraID) {
-                    ForEach(model.cameras) { Text($0.name).tag(Optional($0.id)) }
+                HStack(spacing: 8) {
+                    Picker("Source", selection: $model.source) {
+                        ForEach(model.cameras) { Text($0.name).tag(Optional(InputSource.camera($0.id))) }
+                        if let video = model.video {
+                            if !model.cameras.isEmpty { Divider() }
+                            Text(video.lastPathComponent).tag(Optional(InputSource.video(video)))
+                        }
+                    }
+                    .frame(maxWidth: 360)
+                    Button("Open Video…") { choosingVideo = true }
+                        .keyboardShortcut("o")
                 }
-                .frame(maxWidth: 360)
                 Picker("Input size", selection: $model.resolution) {
                     ForEach(ModelResolution.all) { Text($0.label).tag($0) }
                 }
@@ -61,7 +74,7 @@ struct ContentView: View {
 
             if model.status?.focalSource == .fieldOfView {
                 sliderRow("Camera FOV", value: $model.fallbackFOV, range: AppModel.fovRange, format: "%.0f°")
-                Text("This camera reports no focal length: set its horizontal field of view to get depth in meters.")
+                Text(fovNote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.leading, Self.labelWidth + 8)
@@ -108,6 +121,15 @@ struct ContentView: View {
         }
     }
 
+    private var fovNote: String {
+        if case .video = model.source {
+            "This video reports no focal length: set the horizontal field of view of the camera that shot it to get "
+                + "depth in meters."
+        } else {
+            "This camera reports no focal length: set its horizontal field of view to get depth in meters."
+        }
+    }
+
     private var statusLine: String {
         guard let status = model.status else { return " " }
         let focal = switch status.focalSource {
@@ -115,7 +137,7 @@ struct ContentView: View {
         case .fieldOfView: "from FOV setting"
         }
         return [
-            "\(status.cameraName) \(status.cameraWidth)×\(status.cameraHeight) → \(status.resolution.label)",
+            "\(status.sourceName) \(status.sourceWidth)×\(status.sourceHeight) → \(status.resolution.label)",
             String(format: "%.1f ms/frame", status.processingTime * 1000),
             String(format: "%.1f fps", status.frameRate),
             String(format: "f = %.0f px, HFOV %.1f° (%@)", status.focalLength, status.horizontalFOV, focal),

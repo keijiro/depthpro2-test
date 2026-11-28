@@ -8,29 +8,37 @@ struct CameraInfo: Identifiable, Hashable, Sendable {
     let name: String
 }
 
+/// What the pipeline runs the model on.
+enum InputSource: Hashable, Sendable {
+    /// A camera, by unique ID.
+    case camera(String)
+    /// A video file, which plays in a loop.
+    case video(URL)
+}
+
 /// Where the focal length that converts the model output to meters comes from.
 enum FocalSource: Sendable {
     /// The camera reports it with each frame (the Mac's built-in camera does).
     case camera
-    /// The camera does not report it, so it comes from the field of view set in the app.
+    /// The camera or the video does not report it, so it comes from the field of view set in the app.
     case fieldOfView
 }
 
 struct PipelineStatus: Sendable, Equatable {
-    var cameraName = ""
-    var cameraWidth = 0
-    var cameraHeight = 0
+    var sourceName = ""
+    var sourceWidth = 0
+    var sourceHeight = 0
     var resolution = ModelResolution.standard
     /// Preprocessing and prediction of one frame, in seconds, smoothed.
     var processingTime = 0.0
     /// Depth frames per second.
     var frameRate = 0.0
-    /// In pixels of the camera frame.
+    /// In pixels of the source frame.
     var focalLength = 0.0
     var focalSource = FocalSource.camera
-    /// The camera's horizontal field of view in degrees, from the focal length.
+    /// The source's horizontal field of view in degrees, from the focal length.
     var horizontalFOV: Double {
-        cameraWidth > 0 && focalLength > 0 ? 2 * atan(0.5 * Double(cameraWidth) / focalLength) * 180 / .pi : 0
+        sourceWidth > 0 && focalLength > 0 ? 2 * atan(0.5 * Double(sourceWidth) / focalLength) * 180 / .pi : 0
     }
 }
 
@@ -40,9 +48,11 @@ enum PipelineEvent: Sendable {
     case status(PipelineStatus)
 }
 
-/// Captures a camera and runs Depth Pro 2 S on its frames as fast as it can, dropping the frames it has no time for.
+/// Runs Depth Pro 2 S on the frames of a camera or a video file.
 ///
-/// Configuration and frame processing all run on one serial queue, which owns the capture session and the model.
+/// A camera runs as fast as the model can, dropping the frames it has no time for. A video plays at its own frame rate,
+/// or slower when the model cannot keep up, but never skips a frame. Configuration and frame processing all run on one
+/// serial queue, which owns the capture session, the video reader and the model.
 final class DepthPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private static let frameRate = 30.0
     private static let statusInterval = 0.5
@@ -61,7 +71,14 @@ final class DepthPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     // Owned by `queue`.
     private var session: AVCaptureSession?
     private var output: AVCaptureVideoDataOutput?
-    private var cameraName = ""
+    private var video: VideoReader?
+    /// The video frame that waits until it is due.
+    private var pendingFrame: CVPixelBuffer?
+    /// The host time at which the video was at a time in seconds: the clock the video plays by.
+    private var videoClock: (hostTime: Double, videoTime: Double)?
+    /// Counts the inputs started, so that the work of an input that has stopped since can tell.
+    private var inputGeneration = 0
+    private var sourceName = ""
     private var estimator: DepthEstimator?
     private var reportedFocalLength: Double?
     private var awaitingFirstFrame = false
@@ -85,13 +102,13 @@ final class DepthPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         fallbackFOV.withLock { $0 = degrees }
     }
 
-    /// Switches to `cameraID` at `resolution`, loading the model function for it when the size changes.
-    func configure(cameraID: String, resolution: ModelResolution) {
+    /// Switches to `source` at `resolution`, loading the model function for it when the size changes.
+    func configure(source: InputSource, resolution: ModelResolution) {
         queue.async { [self] in
-            stopSession()
+            stopInput()
             do {
                 if let estimator, estimator.resolution == resolution {
-                    estimator.reset()  // another camera is another video
+                    estimator.reset()  // another input is another video
                 } else {
                     // Let go of the old size before loading the new one, so that only one is in memory.
                     estimator = nil
@@ -99,21 +116,39 @@ final class DepthPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
                     continuation.yield(.message("Loading Depth Pro 2 S (\(resolution.label))…"))
                     estimator = try DepthEstimator(gpu: gpu, resolution: resolution, modelURL: modelURL)
                 }
-                continuation.yield(.message("Starting the camera…"))
-                try startSession(cameraID: cameraID, resolution: resolution)
+                switch source {
+                case .camera(let cameraID):
+                    continuation.yield(.message("Starting the camera…"))
+                    try startSession(cameraID: cameraID, resolution: resolution)
+                case .video(let url):
+                    continuation.yield(.message("Opening \(url.lastPathComponent)…"))
+                    openVideo(url)
+                }
             } catch {
                 continuation.yield(.message(error.localizedDescription))
             }
         }
     }
 
-    // MARK: - Capture session
-
-    private func stopSession() {
+    private func stopInput() {
+        inputGeneration += 1
         session?.stopRunning()
         session = nil
         output = nil
+        video = nil
+        pendingFrame = nil
     }
+
+    private func beginInput(named name: String) {
+        sourceName = name
+        reportedFocalLength = nil
+        awaitingFirstFrame = true
+        processingTime = 0
+        framesSinceStatus = 0
+        lastStatusTime = CACurrentMediaTime()
+    }
+
+    // MARK: - Capture session
 
     private func startSession(cameraID: String, resolution: ModelResolution) throws {
         guard let device = AVCaptureDevice(uniqueID: cameraID) else {
@@ -143,12 +178,7 @@ final class DepthPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
         self.session = session
         self.output = output
-        cameraName = device.localizedName
-        reportedFocalLength = nil
-        awaitingFirstFrame = true
-        processingTime = 0
-        framesSinceStatus = 0
-        lastStatusTime = CACurrentMediaTime()
+        beginInput(named: device.localizedName)
         session.startRunning()
 
         // On macOS, startRunning resets the device to the session preset's format, so set the format afterward.
@@ -186,19 +216,90 @@ final class DepthPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         return best.map { ($0.format, $0.duration) }
     }
 
-    // MARK: - Frames
-
     func captureOutput(
         _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection
     ) {
         // Frames of a session that was just stopped may still be queued.
-        guard output === self.output, let estimator, let image = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-            return
-        }
-        let (width, height) = (CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image))
-
+        guard output === self.output, let image = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         // The built-in camera reports its focal length on all frames but the first: keep the last one it reported.
         if let focal = Self.focalLength(of: sampleBuffer) { reportedFocalLength = focal }
+        process(image)
+    }
+
+    private static func focalLength(of sampleBuffer: CMSampleBuffer) -> Double? {
+        let value = CMGetAttachment(sampleBuffer, key: focalLengthKey, attachmentModeOut: nil)
+        let focal = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
+        return focal.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    // MARK: - Video file
+
+    /// Opens `url` off the queue, then plays it unless another input has started in the meantime.
+    private func openVideo(_ url: URL) {
+        let generation = inputGeneration
+        Task { [self] in
+            do {
+                let video = try await VideoReader(url: url)
+                queue.async { [self] in
+                    guard generation == inputGeneration else { return }
+                    self.video = video
+                    videoClock = nil
+                    beginInput(named: video.name)
+                    playNextFrame(generation)
+                }
+            } catch {
+                let text = "Cannot open \(url.lastPathComponent): \(error.localizedDescription)"
+                queue.async { [self] in
+                    if generation == inputGeneration { continuation.yield(.message(text)) }
+                }
+            }
+        }
+    }
+
+    /// Reads the next frame of the video and processes it when it is due, then goes on to the one after.
+    ///
+    /// The model attends to the frames before, so it gets all of them, in order: when it falls behind, the clock waits
+    /// for it, slowing the video down instead of skipping frames.
+    private func playNextFrame(_ generation: Int) {
+        guard generation == inputGeneration, let video else { return }
+        let frame: (image: CVPixelBuffer, time: Double)
+        do {
+            if let next = try video.nextFrame() {
+                frame = next
+            } else {
+                // Loop. The jump back to the start is a cut, so the model starts a new video too.
+                try video.rewind()
+                estimator?.reset()
+                videoClock = nil
+                guard let first = try video.nextFrame() else { throw AppError("The video has no frames.") }
+                frame = first
+            }
+        } catch {
+            continuation.yield(.message("Cannot read \(video.name): \(error.localizedDescription)"))
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        var clock = videoClock ?? (now, frame.time)
+        if clock.hostTime + frame.time - clock.videoTime < now { clock = (now, frame.time) }
+        videoClock = clock
+        let delay = clock.hostTime + frame.time - clock.videoTime - now
+        pendingFrame = frame.image
+        queue.asyncAfter(deadline: .now() + delay) { [self] in
+            guard generation == inputGeneration, let image = pendingFrame else { return }
+            pendingFrame = nil
+            process(image)
+            playNextFrame(generation)
+        }
+    }
+
+    // MARK: - Frames
+
+    /// Estimates the depth of one frame of the input and hands it to the renderer.
+    private func process(_ image: CVPixelBuffer) {
+        guard let estimator else { return }
+        let (width, height) = (CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image))
+
         let focalLength: Double
         let focalSource: FocalSource
         if let reportedFocalLength {
@@ -237,17 +338,11 @@ final class DepthPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         framesSinceStatus += 1
         if end - lastStatusTime >= Self.statusInterval {
             continuation.yield(.status(PipelineStatus(
-                cameraName: cameraName, cameraWidth: width, cameraHeight: height, resolution: estimator.resolution,
+                sourceName: sourceName, sourceWidth: width, sourceHeight: height, resolution: estimator.resolution,
                 processingTime: processingTime, frameRate: Double(framesSinceStatus) / (end - lastStatusTime),
                 focalLength: focalLength, focalSource: focalSource)))
             framesSinceStatus = 0
             lastStatusTime = end
         }
-    }
-
-    private static func focalLength(of sampleBuffer: CMSampleBuffer) -> Double? {
-        let value = CMGetAttachment(sampleBuffer, key: focalLengthKey, attachmentModeOut: nil)
-        let focal = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
-        return focal.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 }

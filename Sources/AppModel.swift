@@ -1,7 +1,7 @@
 @preconcurrency import AVFoundation
 import Observation
 
-/// The app's state: the camera and input size choices, the depth range, and what the pipeline reports.
+/// The app's state: the source and input size choices, the depth range, and what the pipeline reports.
 @MainActor
 @Observable
 final class AppModel {
@@ -12,13 +12,23 @@ final class AppModel {
     static let fovRange = 30.0...120.0
 
     private(set) var cameras: [CameraInfo] = []
+    /// The video file opened last, which the source menu offers next to the cameras.
+    private(set) var video: URL?
     private(set) var status: PipelineStatus?
     private(set) var message: String?
 
-    var cameraID: String? {
+    var source: InputSource? {
         didSet {
-            guard cameraID != oldValue else { return }
-            defaults.set(cameraID, forKey: "cameraID")
+            guard source != oldValue else { return }
+            switch source {
+            case .camera(let id):
+                defaults.set(id, forKey: "cameraID")
+                defaults.set(false, forKey: "videoSelected")
+            case .video:
+                defaults.set(true, forKey: "videoSelected")
+            case nil:
+                break
+            }
             reconfigure()
         }
     }
@@ -59,6 +69,7 @@ final class AppModel {
 
     private let defaults = UserDefaults.standard
     private var startRequested = false
+    private var cameraAccess = false
     /// Set once the cameras are listed, so that choosing the first one does not configure the pipeline twice.
     private var running = false
 
@@ -67,7 +78,13 @@ final class AppModel {
             "resolution": ModelResolution.standard.functionName,
             "nearDepth": 0.3, "farDepth": 3.0, "fallbackFOV": 70.0,
         ])
-        cameraID = defaults.string(forKey: "cameraID")
+        let video = Self.restoreVideo(defaults)
+        self.video = video
+        if defaults.bool(forKey: "videoSelected"), let video {
+            source = .video(video)
+        } else {
+            source = defaults.string(forKey: "cameraID").map(InputSource.camera)
+        }
         let functionName = defaults.string(forKey: "resolution")
         resolution = ModelResolution.all.first { $0.functionName == functionName } ?? .standard
         nearDepth = min(max(defaults.double(forKey: "nearDepth"), Self.nearRange.lowerBound), Self.nearRange.upperBound)
@@ -87,14 +104,11 @@ final class AppModel {
         }
     }
 
-    /// Asks for camera access, then starts the pipeline on the remembered or the system's preferred camera.
+    /// Asks for camera access, then starts the pipeline on the remembered input, or else on the system's preferred
+    /// camera. A video plays without camera access.
     func start() async {
         guard let pipeline, !startRequested else { return }
         startRequested = true
-        guard await AVCaptureDevice.requestAccess(for: .video) else {
-            message = "Camera access is denied. Allow it in System Settings › Privacy & Security › Camera."
-            return
-        }
 
         Task { [weak self] in
             for await event in pipeline.events {
@@ -105,10 +119,13 @@ final class AppModel {
                 }
             }
         }
-        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
-            Task { [weak self] in
-                for await _ in NotificationCenter.default.notifications(named: name).map({ _ in () }) {
-                    self?.refreshCameras()
+        cameraAccess = await AVCaptureDevice.requestAccess(for: .video)
+        if cameraAccess {
+            for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+                Task { [weak self] in
+                    for await _ in NotificationCenter.default.notifications(named: name).map({ _ in () }) {
+                        self?.refreshCameras()
+                    }
                 }
             }
         }
@@ -117,21 +134,64 @@ final class AppModel {
         reconfigure()
     }
 
-    /// Lists the cameras, and moves to the preferred one when the current one is gone.
+    /// Plays a video file picked in the open panel, and remembers it for the next launch.
+    func openVideo(_ url: URL) {
+        // The panel grants access to the file; hold it while the file is the one offered.
+        let previous = video
+        _ = url.startAccessingSecurityScopedResource()
+        video = url
+        previous?.stopAccessingSecurityScopedResource()
+        if let bookmark = try? url.bookmarkData(options: .withSecurityScope) {
+            defaults.set(bookmark, forKey: "videoBookmark")
+        } else {
+            defaults.removeObject(forKey: "videoBookmark")
+        }
+        if source == .video(url) { reconfigure() } else { source = .video(url) }
+    }
+
+    /// The video file opened last, with access to it started, or nil if it is gone.
+    private static func restoreVideo(_ defaults: UserDefaults) -> URL? {
+        guard let bookmark = defaults.data(forKey: "videoBookmark") else { return nil }
+        var stale = false
+        guard let url = try? URL(
+                  resolvingBookmarkData: bookmark, options: .withSecurityScope, bookmarkDataIsStale: &stale),
+              url.startAccessingSecurityScopedResource()
+        else {
+            defaults.removeObject(forKey: "videoBookmark")
+            return nil
+        }
+        if stale, let renewed = try? url.bookmarkData(options: .withSecurityScope) {
+            defaults.set(renewed, forKey: "videoBookmark")
+        }
+        return url
+    }
+
+    /// Lists the cameras, and moves to the preferred one when the current camera is gone. Leaves a video alone.
     private func refreshCameras() {
-        let devices = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external], mediaType: .video, position: .unspecified
-        ).devices
-        cameras = devices.map { CameraInfo(id: $0.uniqueID, name: $0.localizedName) }
-        guard cameraID.map({ id in cameras.contains { $0.id == id } }) != true else { return }
+        if cameraAccess {
+            let devices = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInWideAngleCamera, .external], mediaType: .video, position: .unspecified
+            ).devices
+            cameras = devices.map { CameraInfo(id: $0.uniqueID, name: $0.localizedName) }
+        }
+        switch source {
+        case .video: return
+        case .camera(let id) where cameras.contains(where: { $0.id == id }): return
+        default: break
+        }
         let preferred = AVCaptureDevice.systemPreferredCamera?.uniqueID
-        cameraID = cameras.first { $0.id == preferred }?.id ?? cameras.first?.id
-        if cameraID == nil { message = "No camera is connected." }
+        source = (cameras.first { $0.id == preferred } ?? cameras.first).map { .camera($0.id) }
+        if source == nil {
+            message = cameraAccess
+                ? "No camera is connected. Open a video file to play it instead."
+                : "Camera access is denied. Allow it in System Settings › Privacy & Security › Camera, "
+                    + "or open a video file."
+        }
     }
 
     private func reconfigure() {
-        guard running, let pipeline, let cameraID else { return }
+        guard running, let pipeline, let source else { return }
         status = nil
-        pipeline.configure(cameraID: cameraID, resolution: resolution)
+        pipeline.configure(source: source, resolution: resolution)
     }
 }
