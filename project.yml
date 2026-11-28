@@ -1,0 +1,41 @@
+name: DepthPro2Test
+options:
+  bundleIdPrefix: jp.keijiro
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  DepthPro2Test:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      # Run Scripts/download-model.sh first. Xcode compiles the package into the app bundle.
+      - path: Models/depthpro2-s_w4.mlpackage
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDisplayName: Depth Pro 2 Test
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSCameraUsageDescription: Depth Pro 2 Test estimates depth from the camera feed.
+        NSCameraUseContinuityCameraDeviceType: true
+    entitlements:
+      path: Support/DepthPro2Test.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.device.camera: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: jp.keijiro.DepthPro2Test
+        PRODUCT_NAME: DepthPro2Test
+        # Sign to Run Locally. Set a development team in Xcode to keep the camera permission across rebuilds.
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_HARDENED_RUNTIME: NO
+        # The app uses MLModel directly; no generated model class.
+        COREML_CODEGEN_LANGUAGE: None

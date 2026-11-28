@@ -1,0 +1,8 @@
+# The model is downloaded by Scripts/download-model.sh (research-only license; not redistributed here).
+/Models/
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+.DS_Store
